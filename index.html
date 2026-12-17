@@ -394,9 +394,6 @@
       }
 
       blendEntity(gameState.ball, authTarget.bx, authTarget.by, 0.32);
-      collidePlayers(gameState.p1, gameState.p2);
-      collideBallWithPlayer(gameState.p1);
-      collideBallWithPlayer(gameState.p2);
     }
 
     function connectWS(onOpen) {
@@ -649,9 +646,13 @@
     }
 
     function collidePlayers(p1, p2) {
+      const verticalDistance = p2.y - p1.y;
       const minDistance = 52;
+      if (Math.abs(verticalDistance) >= minDistance) return;
+
+      const minHorizontalDistance = Math.sqrt(minDistance * minDistance - verticalDistance * verticalDistance);
       const direction = p2.x >= p1.x ? 1 : -1;
-      const overlap = minDistance - Math.abs(p2.x - p1.x);
+      const overlap = minHorizontalDistance - Math.abs(p2.x - p1.x);
       if (overlap <= 0) return;
 
       const left = direction > 0 ? p1 : p2;
@@ -667,51 +668,78 @@
 
     function collideBallWithPlayer(p, previousBall, previousPlayer) {
       const b = gameState.ball;
-      const headY = p.y - 34;
       const footX = p.x + p.facing * 28;
       const footY = p.y - 10;
-      const kicked = p.kickTimer > 6 && Math.hypot(b.x - footX, b.y - footY) < 38;
-      const dx = b.x - p.x;
-      const dy = b.y - headY;
-      const dist = Math.hypot(dx, dy);
-      const minDist = 46;
-      let collision = dist < minDist;
-      let nx = dist > 0 ? dx / dist : (p.facing || 1);
-      let ny = dist > 0 ? dy / dist : 0;
-
-      if (!collision && previousBall && previousPlayer) {
-        const startX = previousBall.x - previousPlayer.x;
-        const startY = previousBall.y - (previousPlayer.y - 34);
-        const moveX = dx - startX;
-        const moveY = dy - startY;
-        const moveLengthSquared = moveX * moveX + moveY * moveY;
-        const t = moveLengthSquared > 0
-          ? Math.max(0, Math.min(1, -(startX * moveX + startY * moveY) / moveLengthSquared))
-          : 0;
-        const closestX = startX + moveX * t;
-        const closestY = startY + moveY * t;
-        const closestDist = Math.hypot(closestX, closestY);
-        collision = closestDist < minDist;
-        if (collision) {
-          nx = closestDist > 0 ? closestX / closestDist : (moveX !== 0 ? -Math.sign(moveX) : (p.facing || 1));
-          ny = closestDist > 0 ? closestY / closestDist : 0;
-        }
-      }
-
-      if (collision) {
-        if (p.y >= GROUND_Y && ny > 0) {
-          if (Math.abs(nx) > 0.1) { nx = Math.sign(nx); ny = 0; }
-          else { nx = 0; ny = -1; }
-        }
-        b.x = p.x + nx * minDist;
-        b.y = headY + ny * minDist;
-        b.vx = nx * 9 + p.vx * 0.6;
-        b.vy = ny * 9 - 2;
-      }
-
-      if (kicked) {
+      if (p.kickTimer === 13 && Math.hypot(b.x - footX, b.y - footY) < 38) {
         b.vx = p.facing * 13.5;
         b.vy = -8.5;
+        return;
+      }
+
+      const playerX = p.x;
+      const playerY = p.y - 34;
+      const previousX = previousPlayer ? previousPlayer.x : playerX;
+      const previousY = previousPlayer ? previousPlayer.y - 34 : playerY;
+      const startX = (previousBall ? previousBall.x : b.x) - previousX;
+      const startY = (previousBall ? previousBall.y : b.y) - previousY;
+      const endX = b.x - playerX;
+      const endY = b.y - playerY;
+      const moveX = endX - startX;
+      const moveY = endY - startY;
+      const radius = 44;
+      const startDistanceSquared = startX * startX + startY * startY;
+      const endDistance = Math.hypot(endX, endY);
+      let collisionTime = null;
+      let nx;
+      let ny;
+
+      if (endDistance < radius) {
+        nx = endDistance > 0 ? endX / endDistance : (p.facing || 1);
+        ny = endDistance > 0 ? endY / endDistance : 0;
+        collisionTime = 1;
+      } else {
+        const moveLengthSquared = moveX * moveX + moveY * moveY;
+        const dot = startX * moveX + startY * moveY;
+        const discriminant = dot * dot - moveLengthSquared * (startDistanceSquared - radius * radius);
+        if (moveLengthSquared > 0 && startDistanceSquared >= radius * radius && discriminant >= 0) {
+          const time = (-dot - Math.sqrt(discriminant)) / moveLengthSquared;
+          if (time >= 0 && time <= 1) {
+            const contactX = startX + moveX * time;
+            const contactY = startY + moveY * time;
+            const contactDistance = Math.hypot(contactX, contactY);
+            nx = contactDistance > 0 ? contactX / contactDistance : (p.facing || 1);
+            ny = contactDistance > 0 ? contactY / contactDistance : 0;
+            collisionTime = time;
+          }
+        }
+      }
+
+      if (collisionTime === null) return;
+
+      const playerVx = playerX - previousX;
+      const playerVy = playerY - previousY;
+      const relativeVx = b.vx - playerVx;
+      const relativeVy = b.vy - playerVy;
+      const closingSpeed = relativeVx * nx + relativeVy * ny;
+      let resolvedVx = relativeVx;
+      let resolvedVy = relativeVy;
+
+      if (closingSpeed < 0) {
+        const restitution = 0.68;
+        resolvedVx -= (1 + restitution) * closingSpeed * nx;
+        resolvedVy -= (1 + restitution) * closingSpeed * ny;
+      }
+
+      b.vx = resolvedVx + playerVx;
+      b.vy = resolvedVy + playerVy;
+
+      if (collisionTime === 1) {
+        b.x = playerX + nx * radius;
+        b.y = playerY + ny * radius;
+      } else {
+        const remainingTime = 1 - collisionTime;
+        b.x = playerX + nx * radius + resolvedVx * remainingTime;
+        b.y = playerY + ny * radius + resolvedVy * remainingTime;
       }
     }
 
