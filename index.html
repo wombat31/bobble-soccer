@@ -317,7 +317,8 @@
         +s.p1.x.toFixed(1), +s.p1.y.toFixed(1), +s.p1.vx.toFixed(2), +s.p1.vy.toFixed(2), s.p1.kickTimer, s.p1.score, s.p1.facing,
         +s.p2.x.toFixed(1), +s.p2.y.toFixed(1), +s.p2.vx.toFixed(2), +s.p2.vy.toFixed(2), s.p2.kickTimer, s.p2.score, s.p2.facing,
         +s.ball.x.toFixed(1), +s.ball.y.toFixed(1), +s.ball.vx.toFixed(2), +s.ball.vy.toFixed(2),
-        s.timeLeft, s.gameOver ? 1 : 0
+        s.timeLeft, s.gameOver ? 1 : 0, s.overtime ? 1 : 0,
+        s.overtimeGoals1, s.overtimeGoals2
       ];
     }
 
@@ -329,13 +330,17 @@
         p1x: arr[0], p1y: arr[1], p1vx: arr[2], p1vy: arr[3], p1k: arr[4], p1s: arr[5], p1f: arr[6],
         p2x: arr[7], p2y: arr[8], p2vx: arr[9], p2vy: arr[10], p2k: arr[11], p2s: arr[12], p2f: arr[13],
         bx: arr[14], by: arr[15], bvx: arr[16], bvy: arr[17],
-        timeLeft: arr[18], gameOver: arr[19] === 1
+        timeLeft: arr[18], gameOver: arr[19] === 1,
+        overtime: arr[20] === 1, overtimeGoals1: arr[21] || 0, overtimeGoals2: arr[22] || 0
       };
 
       gameState.p1.score = authTarget.p1s;
       gameState.p2.score = authTarget.p2s;
       gameState.timeLeft = authTarget.timeLeft;
       gameState.gameOver = authTarget.gameOver;
+      gameState.overtime = authTarget.overtime;
+      gameState.overtimeGoals1 = authTarget.overtimeGoals1;
+      gameState.overtimeGoals2 = authTarget.overtimeGoals2;
 
       if (goalReset) {
         gameState.p1.x = authTarget.p1x; gameState.p1.y = authTarget.p1y;
@@ -389,6 +394,9 @@
       }
 
       blendEntity(gameState.ball, authTarget.bx, authTarget.by, 0.32);
+      collidePlayers(gameState.p1, gameState.p2);
+      collideBallWithPlayer(gameState.p1);
+      collideBallWithPlayer(gameState.p2);
     }
 
     function connectWS(onOpen) {
@@ -518,9 +526,13 @@
         sendPacket({ t: 's', q: stateOutSeq, d: packState(gameState) });
 
         clockTimer = setInterval(() => {
-          if (!gameState.gameOver && gameState.timeLeft > 0) {
+          if (gameState.gameOver || gameState.overtime || gameState.timeLeft <= 0) return;
+          if (gameState.timeLeft > 0) {
             gameState.timeLeft--;
-            if (gameState.timeLeft === 0) finishMatch();
+            if (gameState.timeLeft === 0) {
+              if (gameState.p1.score === gameState.p2.score) gameState.overtime = true;
+              else finishMatch();
+            }
           }
         }, 1000);
 
@@ -552,6 +564,9 @@
       p2: { x: 700, y: GROUND_Y, vx: 0, vy: 0, kickTimer: 0, score: 0, facing: -1 },
       ball: { x: 450, y: 200, vx: 0, vy: 0 },
       timeLeft: 90,
+      overtime: false,
+      overtimeGoals1: 0,
+      overtimeGoals2: 0,
       gameOver: false
     };
 
@@ -633,17 +648,58 @@
       if (p.x > 874) p.x = 874;
     }
 
-    function collideBallWithPlayer(p) {
+    function collidePlayers(p1, p2) {
+      const minDistance = 52;
+      const direction = p2.x >= p1.x ? 1 : -1;
+      const overlap = minDistance - Math.abs(p2.x - p1.x);
+      if (overlap <= 0) return;
+
+      const left = direction > 0 ? p1 : p2;
+      const right = direction > 0 ? p2 : p1;
+      const leftShift = Math.min(overlap / 2, left.x - 26);
+      const rightShift = Math.min(overlap - leftShift, 874 - right.x);
+      left.x -= leftShift;
+      right.x += rightShift;
+
+      if (p1.vx * direction > 0) p1.vx = 0;
+      if (p2.vx * direction < 0) p2.vx = 0;
+    }
+
+    function collideBallWithPlayer(p, previousBall, previousPlayer) {
       const b = gameState.ball;
       const headY = p.y - 34;
       const dx = b.x - p.x;
       const dy = b.y - headY;
       const dist = Math.hypot(dx, dy);
       const minDist = 46;
+      let collision = dist < minDist;
+      let nx = dist > 0 ? dx / dist : (p.facing || 1);
+      let ny = dist > 0 ? dy / dist : 0;
 
-      if (dist < minDist && dist > 0) {
-        const nx = dx / dist;
-        const ny = dy / dist;
+      if (!collision && previousBall && previousPlayer) {
+        const startX = previousBall.x - previousPlayer.x;
+        const startY = previousBall.y - (previousPlayer.y - 34);
+        const moveX = dx - startX;
+        const moveY = dy - startY;
+        const moveLengthSquared = moveX * moveX + moveY * moveY;
+        const t = moveLengthSquared > 0
+          ? Math.max(0, Math.min(1, -(startX * moveX + startY * moveY) / moveLengthSquared))
+          : 0;
+        const closestX = startX + moveX * t;
+        const closestY = startY + moveY * t;
+        const closestDist = Math.hypot(closestX, closestY);
+        collision = closestDist < minDist;
+        if (collision) {
+          nx = closestDist > 0 ? closestX / closestDist : (moveX !== 0 ? -Math.sign(moveX) : (p.facing || 1));
+          ny = closestDist > 0 ? closestY / closestDist : 0;
+        }
+      }
+
+      if (collision) {
+        if (p.y >= GROUND_Y && ny > 0) {
+          if (Math.abs(nx) > 0.1) { nx = Math.sign(nx); ny = 0; }
+          else { nx = 0; ny = -1; }
+        }
         b.x = p.x + nx * minDist;
         b.y = headY + ny * minDist;
         b.vx = nx * 9 + p.vx * 0.6;
@@ -662,8 +718,12 @@
 
     function stepHostPhysics() {
       const { p1, p2, ball } = gameState;
+      const previousBall = { x: ball.x, y: ball.y };
+      const previousP1 = { x: p1.x, y: p1.y };
+      const previousP2 = { x: p2.x, y: p2.y };
       updatePlayer(p1, localInput);
       updatePlayer(p2, remoteInput);
+      collidePlayers(p1, p2);
 
       ball.vy += GRAVITY * 0.85;
       ball.x += ball.vx;
@@ -676,20 +736,31 @@
         ball.vy = -Math.abs(ball.vy) - 2;
       }
 
+      collideBallWithPlayer(p1, previousBall, previousP1);
+      collideBallWithPlayer(p2, previousBall, previousP2);
+
       if (ball.x < 55) {
-        if (ball.y > 250) { p2.score++; resetPositions(); }
+        if (ball.y > 250) { scoreGoal(p2); resetPositions(); }
         else { ball.x = 55; ball.vx = Math.abs(ball.vx) * 0.8; }
       }
       if (ball.x > 845) {
-        if (ball.y > 250) { p1.score++; resetPositions(); }
+        if (ball.y > 250) { scoreGoal(p1); resetPositions(); }
         else { ball.x = 845; ball.vx = -Math.abs(ball.vx) * 0.8; }
       }
 
-      collideBallWithPlayer(p1);
-      collideBallWithPlayer(p2);
+    }
+
+    function scoreGoal(player) {
+      player.score++;
+      if (!gameState.overtime) return;
+
+      if (player === gameState.p1) gameState.overtimeGoals1++;
+      else gameState.overtimeGoals2++;
+      if (gameState.overtimeGoals1 === 3 || gameState.overtimeGoals2 === 3) finishMatch();
     }
 
     function finishMatch() {
+      if (gameState.gameOver) return;
       gameState.gameOver = true;
       const p1Name = isHost ? myName : oppName;
       const p2Name = isHost ? oppName : myName;
@@ -754,20 +825,23 @@
 
       ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
       ctx.beginPath();
-      ctx.roundRect(310, 14, 280, 44, 10);
+      ctx.roundRect(260, 14, 380, 44, 10);
       ctx.fill();
 
       ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 20px sans-serif';
+      ctx.font = gameState.overtime ? 'bold 16px sans-serif' : 'bold 20px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(`${gameState.p1.score}   |   ${gameState.timeLeft}s   |   ${gameState.p2.score}`, 450, 43);
+      const matchClock = gameState.overtime
+        ? `OT ${gameState.overtimeGoals1}-${gameState.overtimeGoals2} (first to 3)`
+        : `${gameState.timeLeft}s`;
+      ctx.fillText(`${gameState.p1.score}   |   ${matchClock}   |   ${gameState.p2.score}`, 450, 43);
 
       if (gameState.gameOver) {
         ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.fillStyle = '#fbbf24';
         ctx.font = 'bold 38px sans-serif';
-        ctx.fillText('FULL TIME!', 450, 220);
+        ctx.fillText(gameState.overtime ? 'OVERTIME WIN!' : 'FULL TIME!', 450, 220);
         ctx.fillStyle = '#ffffff';
         ctx.font = '22px sans-serif';
         ctx.fillText(`Final Score: ${gameState.p1.score} - ${gameState.p2.score}`, 450, 265);
