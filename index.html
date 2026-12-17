@@ -668,6 +668,9 @@
     function collideBallWithPlayer(p, previousBall, previousPlayer) {
       const b = gameState.ball;
       const headY = p.y - 34;
+      const footX = p.x + p.facing * 28;
+      const footY = p.y - 10;
+      const kicked = p.kickTimer > 6 && Math.hypot(b.x - footX, b.y - footY) < 38;
       const dx = b.x - p.x;
       const dy = b.y - headY;
       const dist = Math.hypot(dx, dy);
@@ -706,13 +709,9 @@
         b.vy = ny * 9 - 2;
       }
 
-      if (p.kickTimer > 6) {
-        const footX = p.x + p.facing * 28;
-        const footY = p.y - 10;
-        if (Math.hypot(b.x - footX, b.y - footY) < 38) {
-          b.vx = p.facing * 13.5;
-          b.vy = -8.5;
-        }
+      if (kicked) {
+        b.vx = p.facing * 13.5;
+        b.vy = -8.5;
       }
     }
 
